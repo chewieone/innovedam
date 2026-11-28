@@ -11,5 +11,8 @@ export const env = {
   jwtSecret: process.env.JWT_SECRET ?? 'dev-only-insecure-secret-change-in-env',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? '7d',
   cookieName: process.env.COOKIE_NAME ?? 'ripple_session',
-  cookieSecure: process.env.COOKIE_SECURE === 'true'
+  cookieSecure:
+    process.env.COOKIE_SECURE !== undefined
+      ? process.env.COOKIE_SECURE === 'true'
+      : process.env.NODE_ENV === 'production'
 };

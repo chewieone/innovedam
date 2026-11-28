@@ -4,6 +4,11 @@ import { LoginRequestSchema, RegisterRequestSchema } from '@innovedam/shared';
 import { env } from '../config/env.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { requireAuth, signAuthToken } from '../middleware/authMiddleware.js';
+import type {
+  AuthRepository,
+  MembershipContext,
+  WorkspaceExtensionRepository
+} from '../repositories/ports.js';
 
 export interface AuthUserRecord {
   id: string;
@@ -56,7 +61,56 @@ export function createInMemoryAuthStore(seedUsers: AuthUserRecord[] = []): AuthS
   };
 }
 
-export function createAuthRouter(store: AuthStore): Router {
+export function authRepoToStore(repo: AuthRepository): AuthStore {
+  return {
+    async findByEmail(email) {
+      const u = await repo.findUserByEmail(email);
+      if (!u) return null;
+      const memberships = await repo.listMembershipsForUser(u.id);
+      const primary = memberships[0];
+      return {
+        id: u.id,
+        email: u.email,
+        fullName: u.fullName,
+        passwordHash: u.passwordHash,
+        clearance: primary?.employee?.clearance ?? 'Internal',
+        companyId: primary?.company.id,
+        employeeId: primary?.employee?.employeeCode
+      };
+    },
+    async findById(id) {
+      const u = await repo.findUserById(id);
+      if (!u) return null;
+      const memberships = await repo.listMembershipsForUser(u.id);
+      const primary = memberships[0];
+      return {
+        id: u.id,
+        email: u.email,
+        fullName: u.fullName,
+        passwordHash: u.passwordHash,
+        clearance: primary?.employee?.clearance ?? 'Internal',
+        companyId: primary?.company.id,
+        employeeId: primary?.employee?.employeeCode
+      };
+    },
+    async createUser(input) {
+      const u = await repo.createUser(input);
+      return {
+        id: u.id,
+        email: u.email,
+        fullName: u.fullName,
+        passwordHash: u.passwordHash,
+        clearance: 'Internal'
+      };
+    }
+  };
+}
+
+export function createAuthRouter(
+  store: AuthStore,
+  authRepo?: AuthRepository,
+  extensionRepo?: WorkspaceExtensionRepository
+): Router {
   const router = Router();
 
   router.post('/auth/register', async (req, res, next) => {
@@ -138,7 +192,11 @@ export function createAuthRouter(store: AuthStore): Router {
   });
 
   router.post('/auth/logout', (_req, res) => {
-    res.clearCookie(env.cookieName);
+    res.clearCookie(env.cookieName, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: env.cookieSecure
+    });
     res.status(200).json({ loggedOut: true });
   });
 
@@ -149,13 +207,37 @@ export function createAuthRouter(store: AuthStore): Router {
         throw new AppError(401, 'UNAUTHENTICATED', 'User session is no longer valid');
       }
 
+      let memberships: Array<
+        MembershipContext & { assignedHrTeams: string[]; seatCodes: string[] }
+      > = [];
+
+      if (authRepo) {
+        const rawMemberships = await authRepo.listMembershipsForUser(user.id);
+        memberships = await Promise.all(
+          rawMemberships.map(async (m) => {
+            const seats = extensionRepo
+              ? await extensionRepo.findRoleSeatsForUser(m.company.id, user.id)
+              : [];
+            const hrTeams = seats
+              .filter((s) => s.seatType === 'HR')
+              .flatMap((s) => s.assignedTeams);
+            return {
+              ...m,
+              assignedHrTeams: [...new Set(hrTeams)].sort(),
+              seatCodes: seats.map((s) => s.seatCode)
+            };
+          })
+        );
+      }
+
       res.status(200).json({
         id: user.id,
         email: user.email,
         fullName: user.fullName,
         clearance: user.clearance,
         companyId: user.companyId ?? null,
-        employeeId: user.employeeId ?? null
+        employeeId: user.employeeId ?? null,
+        memberships
       });
     } catch (err) {
       next(err);
