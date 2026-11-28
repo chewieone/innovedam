@@ -1,7 +1,9 @@
 :root {
   --color-bg-canvas: #f8fafc;
   --color-bg-surface: #ffffff;
+  --color-bg-muted: #f1f5f9;
   --color-border-subtle: #e2e8f0;
+  --color-border-input: #64748b;
   --color-text-primary: #0f172a;
   --color-text-secondary: #475569;
   --color-action-primary: #1d4ed8;
@@ -10,4 +12,20 @@
   --color-status-closed: #64748b;
   --color-status-confidential: #b45309;
   --color-status-reversed: #b91c1c;
+
+  --shadow-border:
+    0px 0px 0px 1px oklch(0 0 0 / 0.06),
+    0px 1px 2px -1px oklch(0 0 0 / 0.06),
+    0px 2px 4px 0px oklch(0 0 0 / 0.04);
+  --shadow-border-hover:
+    0px 0px 0px 1px oklch(0 0 0 / 0.09),
+    0px 2px 4px -1px oklch(0 0 0 / 0.08),
+    0px 4px 8px 0px oklch(0 0 0 / 0.05);
+  --shadow-modal:
+    0px 0px 0px 1px oklch(0 0 0 / 0.08),
+    0px 12px 28px -6px oklch(0 0 0 / 0.16),
+    0px 4px 10px -2px oklch(0 0 0 / 0.08);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-out-ui: cubic-bezier(0.2, 0, 0, 1);
 }
