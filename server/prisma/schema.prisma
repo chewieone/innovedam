@@ -33,6 +33,18 @@ enum NotificationActionState {
   Withdrawn_Review
 }
 
+enum RoleSeatType {
+  HR
+  TEAM_LEAD
+}
+
+enum ExecutionProgressState {
+  Not_Started
+  In_Progress
+  Blocked
+  Completed
+}
+
 model User {
   id           String   @id @default(cuid())
   email        String   @unique
@@ -46,6 +58,8 @@ model User {
   employeeLinks      Employee[]          @relation("UserEmployee")
   onboardingRequests OnboardingRequest[] @relation("RequesterUser")
   reviewedRequests   OnboardingRequest[] @relation("ReviewerUser")
+  activeRoleSeats    RoleSeat[]          @relation("RoleSeatActiveUser")
+  hrTeamAssignments  HrTeamAssignment[]  @relation("HrAssignmentCreator")
 
   @@map("users")
 }
@@ -64,8 +78,11 @@ model Company {
   workItems           WorkItem[]
   dependencies        Dependency[]
   decisions           Decision[]
-  impactNotifications ImpactNotification[]
-  workbookRules       WorkbookRule[]
+  impactNotifications   ImpactNotification[]
+  workbookRules         WorkbookRule[]
+  roleSeats             RoleSeat[]
+  hrTeamAssignments     HrTeamAssignment[]
+  workExecutionProgress WorkExecutionProgress[]
 
   @@index([adminUserId])
   @@map("companies")
@@ -90,8 +107,10 @@ model Employee {
   ownedWorkItems      WorkItem[]           @relation("WorkItemOwner")
   authoredDecisions   Decision[]           @relation("DecisionDecider")
   notifications       ImpactNotification[] @relation("NotificationRecipient")
-  targetedRequests    OnboardingRequest[]  @relation("TargetManager")
-  claimedByRequests   OnboardingRequest[]  @relation("ClaimedEmployee")
+  targetedRequests    OnboardingRequest[]     @relation("TargetManager")
+  claimedByRequests   OnboardingRequest[]     @relation("ClaimedEmployee")
+  activeRoleSeats     RoleSeat[]              @relation("RoleSeatActiveEmployee")
+  updatedWorkProgress WorkExecutionProgress[] @relation("WorkProgressUpdater")
 
   @@unique([companyId, employeeCode])
   @@unique([companyId, userId])
@@ -145,6 +164,7 @@ model WorkItem {
   prerequisiteEdges    Dependency[]             @relation("PrerequisiteWork")
   rootDecisions        Decision[]               @relation("DecisionRootWork")
   notificationItemRefs ImpactNotificationItem[]
+  executionProgress    WorkExecutionProgress?
 
   @@unique([companyId, workCode])
   @@index([companyId, ownerId])
@@ -191,8 +211,9 @@ model Decision {
   rootWork            WorkItem             @relation("DecisionRootWork", fields: [rootWorkId], references: [id], onDelete: Restrict)
   decider             Employee             @relation("DecisionDecider", fields: [deciderId], references: [id], onDelete: Restrict)
   reversesDecision    Decision?            @relation("DecisionReversal", fields: [reversesDecisionId], references: [id], onDelete: SetNull)
-  reversedByDecisions Decision[]           @relation("DecisionReversal")
-  notifications       ImpactNotification[]
+  reversedByDecisions   Decision[]              @relation("DecisionReversal")
+  notifications         ImpactNotification[]
+  workExecutionProgress WorkExecutionProgress[]
 
   @@unique([companyId, decisionCode])
   @@index([companyId, status, rootWorkId])
@@ -244,4 +265,64 @@ model WorkbookRule {
 
   @@unique([companyId, ruleCode])
   @@map("workbook_rules")
+}
+
+model RoleSeat {
+  id               String       @id @default(cuid())
+  companyId        String       @map("company_id")
+  seatCode         String       @map("seat_code")
+  seatType         RoleSeatType @map("seat_type")
+  activeUserId     String?      @map("active_user_id")
+  activeEmployeeId String?      @map("active_employee_id")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  company           Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  activeUser        User?              @relation("RoleSeatActiveUser", fields: [activeUserId], references: [id], onDelete: SetNull)
+  activeEmployee    Employee?          @relation("RoleSeatActiveEmployee", fields: [activeEmployeeId], references: [id], onDelete: SetNull)
+  hrTeamAssignments HrTeamAssignment[]
+
+  @@unique([companyId, seatCode])
+  @@index([companyId])
+  @@map("role_seats")
+}
+
+model HrTeamAssignment {
+  id               String   @id @default(cuid())
+  companyId        String   @map("company_id")
+  roleSeatId       String   @map("role_seat_id")
+  team             String
+  assignedByUserId String?  @map("assigned_by_user_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  company        Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  roleSeat       RoleSeat @relation(fields: [roleSeatId], references: [id], onDelete: Cascade)
+  assignedByUser User?    @relation("HrAssignmentCreator", fields: [assignedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([roleSeatId, team])
+  @@index([companyId])
+  @@index([roleSeatId, team])
+  @@map("hr_team_assignments")
+}
+
+model WorkExecutionProgress {
+  id                  String                 @id @default(cuid())
+  companyId           String                 @map("company_id")
+  workItemId          String                 @unique @map("work_item_id")
+  lastDecisionId      String?                @map("last_decision_id")
+  progressState       ExecutionProgressState @default(Not_Started) @map("progress_state")
+  progressPercent     Int                    @default(0) @map("progress_percent")
+  note                String?
+  updatedByEmployeeId String?                @map("updated_by_employee_id")
+  createdAt           DateTime               @default(now()) @map("created_at")
+  updatedAt           DateTime               @updatedAt @map("updated_at")
+
+  company           Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  workItem          WorkItem  @relation(fields: [workItemId], references: [id], onDelete: Cascade)
+  lastDecision      Decision? @relation(fields: [lastDecisionId], references: [id], onDelete: SetNull)
+  updatedByEmployee Employee? @relation("WorkProgressUpdater", fields: [updatedByEmployeeId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, workItemId])
+  @@map("work_execution_progress")
 }
