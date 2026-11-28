@@ -846,6 +846,122 @@ export class PrismaWorkbookRepository implements WorkbookRepository {
     return rows.map(toEmployeeEntity);
   }
 
+  private async resolveManagerIdTx(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    managerRef: string | null | undefined,
+    selfEmployeeId?: string
+  ): Promise<string | null | undefined> {
+    if (managerRef === undefined) return undefined;
+    if (managerRef === null || managerRef === '') return null;
+
+    const manager = await tx.employee.findFirst({
+      where: { companyId, OR: [{ id: managerRef }, { employeeCode: managerRef }] }
+    });
+    if (!manager) {
+      throw new AppError(404, 'MANAGER_NOT_FOUND', `Manager ${managerRef} not found in company`);
+    }
+
+    if (selfEmployeeId) {
+      let cursorId: string | null = manager.id;
+      const visited = new Set<string>();
+      while (cursorId) {
+        if (cursorId === selfEmployeeId) {
+          throw new AppError(400, 'INVALID_MANAGER_CYCLE', 'Manager assignment would create a reporting cycle');
+        }
+        if (visited.has(cursorId)) break;
+        visited.add(cursorId);
+        const node: { managerId: string | null } | null = await tx.employee.findUnique({
+          where: { id: cursorId },
+          select: { managerId: true }
+        });
+        cursorId = node?.managerId ?? null;
+      }
+    }
+
+    return manager.id;
+  }
+
+  async createEmployee(input: {
+    companyId: string;
+    employeeCode?: string;
+    team: string;
+    role: string;
+    managerId?: string | null;
+    clearance?: Clearance;
+  }): Promise<EmployeeEntity> {
+    return this.prisma.$transaction(async (tx) => {
+      const count = await tx.employee.count({ where: { companyId: input.companyId } });
+      const employeeCode = input.employeeCode ?? `EMP-${String(count + 1).padStart(3, '0')}`;
+
+      const existing = await tx.employee.findUnique({
+        where: {
+          companyId_employeeCode: { companyId: input.companyId, employeeCode }
+        }
+      });
+      if (existing) {
+        throw new AppError(409, 'EMPLOYEE_CODE_EXISTS', `Employee code "${employeeCode}" already exists`);
+      }
+
+      const resolvedManagerId = await this.resolveManagerIdTx(
+        tx,
+        input.companyId,
+        input.managerId ?? null
+      );
+
+      const created = await tx.employee.create({
+        data: {
+          companyId: input.companyId,
+          employeeCode,
+          team: input.team,
+          role: input.role,
+          managerId: resolvedManagerId ?? null,
+          clearance: input.clearance ?? 'Internal'
+        }
+      });
+      return toEmployeeEntity(created);
+    });
+  }
+
+  async updateEmployee(input: {
+    companyId: string;
+    employeeKey: string;
+    team?: string;
+    role?: string;
+    managerId?: string | null;
+    clearance?: Clearance;
+  }): Promise<EmployeeEntity> {
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.employee.findFirst({
+        where: {
+          companyId: input.companyId,
+          OR: [{ id: input.employeeKey }, { employeeCode: input.employeeKey }]
+        }
+      });
+      if (!existing) {
+        throw new AppError(404, 'EMPLOYEE_NOT_FOUND', `Employee ${input.employeeKey} not found`);
+      }
+
+      const resolvedManagerId = await this.resolveManagerIdTx(
+        tx,
+        input.companyId,
+        input.managerId,
+        existing.id
+      );
+
+      const updated = await tx.employee.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.team !== undefined ? { team: input.team } : {}),
+          ...(input.role !== undefined ? { role: input.role } : {}),
+          ...(resolvedManagerId !== undefined ? { managerId: resolvedManagerId } : {}),
+          ...(input.clearance !== undefined ? { clearance: input.clearance } : {})
+        }
+      });
+      return toEmployeeEntity(updated);
+    });
+  }
+
   async listWorkItems(companyId: string): Promise<{
     workItems: WorkItemEntity[];
     dependencies: DependencyEntity[];
@@ -1111,11 +1227,351 @@ export class PrismaWorkbookRepository implements WorkbookRepository {
   }
 }
 
+export class PrismaWorkspaceExtensionRepository implements WorkspaceExtensionRepository {
+  constructor(private readonly prisma: PrismaClient) {}
+
+  private toRoleSeatEntity(row: {
+    id: string;
+    companyId: string;
+    seatCode: string;
+    seatType: 'HR' | 'TEAM_LEAD' | 'ROLE_MEMBER';
+    roleLabel: string | null;
+    activeUserId: string | null;
+    activeEmployeeId: string | null;
+    hrTeamAssignments: Array<{ team: string }>;
+  }): RoleSeatEntity {
+    return {
+      id: row.id,
+      companyId: row.companyId,
+      seatCode: row.seatCode,
+      seatType: row.seatType,
+      roleLabel: row.roleLabel,
+      activeUserId: row.activeUserId,
+      activeEmployeeId: row.activeEmployeeId,
+      assignedTeams: row.hrTeamAssignments.map((a) => a.team).sort()
+    };
+  }
+
+  private async assertUserInCompanyTx(
+    tx: Prisma.TransactionClient | PrismaClient,
+    companyId: string,
+    userId: string
+  ): Promise<{ isAdmin: boolean; linkedEmployeeId: string | null }> {
+    const [company, user, employee] = await Promise.all([
+      tx.company.findUnique({ where: { id: companyId } }),
+      tx.user.findUnique({ where: { id: userId } }),
+      tx.employee.findFirst({ where: { companyId, userId } })
+    ]);
+    if (!company) {
+      throw new AppError(404, 'COMPANY_NOT_FOUND', `Company ${companyId} not found`);
+    }
+    if (!user) {
+      throw new AppError(404, 'USER_NOT_FOUND', `User ${userId} not found`);
+    }
+    const isAdmin = company.adminUserId === userId;
+    if (!isAdmin && !employee) {
+      throw new AppError(
+        403,
+        'FORBIDDEN_TENANT_ACCESS',
+        'Target user is not an approved member of this company'
+      );
+    }
+    return { isAdmin, linkedEmployeeId: employee?.id ?? null };
+  }
+
+  async listRoleSeats(companyId: string): Promise<RoleSeatEntity[]> {
+    const rows = await this.prisma.roleSeat.findMany({
+      where: { companyId },
+      include: { hrTeamAssignments: true },
+      orderBy: { seatCode: 'asc' }
+    });
+    return rows.map((r) => this.toRoleSeatEntity(r));
+  }
+
+  async createRoleSeat(input: {
+    companyId: string;
+    seatCode: string;
+    seatType: 'HR' | 'TEAM_LEAD' | 'ROLE_MEMBER';
+    roleLabel?: string | null;
+    activeUserId: string | null;
+    activeEmployeeId: string | null;
+  }): Promise<RoleSeatEntity> {
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.roleSeat.findUnique({
+        where: {
+          companyId_seatCode: {
+            companyId: input.companyId,
+            seatCode: input.seatCode
+          }
+        }
+      });
+      if (existing) {
+        throw new AppError(409, 'SEAT_CODE_EXISTS', `Role seat "${input.seatCode}" already exists`);
+      }
+
+      let resolvedUserId = input.activeUserId;
+      let resolvedEmployeeId = input.activeEmployeeId;
+
+      if (resolvedUserId) {
+        const member = await this.assertUserInCompanyTx(tx, input.companyId, resolvedUserId);
+        if (!resolvedEmployeeId) {
+          resolvedEmployeeId = member.linkedEmployeeId;
+        }
+      }
+
+      if (resolvedEmployeeId) {
+        const emp = await tx.employee.findFirst({
+          where: { id: resolvedEmployeeId, companyId: input.companyId }
+        });
+        if (!emp) {
+          throw new AppError(
+            404,
+            'EMPLOYEE_NOT_FOUND',
+            `Employee ${resolvedEmployeeId} not found in company ${input.companyId}`
+          );
+        }
+        if (resolvedUserId && emp.userId && emp.userId !== resolvedUserId) {
+          throw new AppError(
+            409,
+            'EMPLOYEE_USER_MISMATCH',
+            'Active user does not match the linked employee record'
+          );
+        }
+        if (!resolvedUserId && emp.userId) {
+          resolvedUserId = emp.userId;
+        }
+      }
+
+      const created = await tx.roleSeat.create({
+        data: {
+          companyId: input.companyId,
+          seatCode: input.seatCode,
+          seatType: input.seatType,
+          roleLabel: input.roleLabel ?? null,
+          activeUserId: resolvedUserId,
+          activeEmployeeId: resolvedEmployeeId
+        },
+        include: { hrTeamAssignments: true }
+      });
+
+      return this.toRoleSeatEntity(created);
+    });
+  }
+
+  async findRoleSeatsForUser(companyId: string, userId: string): Promise<RoleSeatEntity[]> {
+    const rows = await this.prisma.roleSeat.findMany({
+      where: { companyId, activeUserId: userId },
+      include: { hrTeamAssignments: true },
+      orderBy: { seatCode: 'asc' }
+    });
+    return rows.map((r) => this.toRoleSeatEntity(r));
+  }
+
+  async assignTeamsToSeat(
+    companyId: string,
+    seatId: string,
+    teams: string[],
+    assignedByUserId: string
+  ): Promise<RoleSeatEntity> {
+    return this.prisma.$transaction(async (tx) => {
+      const seat = await tx.roleSeat.findFirst({
+        where: { id: seatId, companyId }
+      });
+      if (!seat) {
+        throw new AppError(404, 'ROLE_SEAT_NOT_FOUND', 'Role seat not found');
+      }
+
+      await this.assertUserInCompanyTx(tx, companyId, assignedByUserId);
+
+      const uniqueTeams = [...new Set(teams.map((t) => t.trim()).filter(Boolean))];
+      await tx.hrTeamAssignment.deleteMany({
+        where: { companyId, roleSeatId: seat.id }
+      });
+
+      for (const team of uniqueTeams) {
+        await tx.hrTeamAssignment.create({
+          data: {
+            companyId,
+            roleSeatId: seat.id,
+            team,
+            assignedByUserId
+          }
+        });
+      }
+
+      const updated = await tx.roleSeat.findFirstOrThrow({
+        where: { id: seat.id, companyId },
+        include: { hrTeamAssignments: true }
+      });
+      return this.toRoleSeatEntity(updated);
+    });
+  }
+
+  async handoffRoleSeat(
+    companyId: string,
+    seatId: string,
+    successorUserId: string,
+    successorEmployeeId: string | null
+  ): Promise<RoleSeatEntity> {
+    return this.prisma.$transaction(async (tx) => {
+      const seat = await tx.roleSeat.findFirst({
+        where: { id: seatId, companyId }
+      });
+      if (!seat) {
+        throw new AppError(404, 'ROLE_SEAT_NOT_FOUND', 'Role seat not found');
+      }
+
+      const member = await this.assertUserInCompanyTx(tx, companyId, successorUserId);
+      let resolvedEmployeeId = successorEmployeeId ?? member.linkedEmployeeId;
+
+      if (resolvedEmployeeId) {
+        const emp = await tx.employee.findFirst({
+          where: { id: resolvedEmployeeId, companyId }
+        });
+        if (!emp) {
+          throw new AppError(
+            404,
+            'EMPLOYEE_NOT_FOUND',
+            `Employee ${resolvedEmployeeId} not found in company ${companyId}`
+          );
+        }
+        if (emp.userId && emp.userId !== successorUserId) {
+          throw new AppError(
+            409,
+            'EMPLOYEE_USER_MISMATCH',
+            'Successor user does not match the specified employee record'
+          );
+        }
+      }
+
+      // Update only seat holder linkage; never alter decisions.deciderId or employee.clearance.
+      const updated = await tx.roleSeat.update({
+        where: { id: seat.id },
+        data: {
+          activeUserId: successorUserId,
+          activeEmployeeId: resolvedEmployeeId
+        },
+        include: { hrTeamAssignments: true }
+      });
+
+      return this.toRoleSeatEntity(updated);
+    });
+  }
+
+  async listWorkExecutionProgress(companyId: string): Promise<WorkExecutionProgressEntity[]> {
+    const rows = await this.prisma.workExecutionProgress.findMany({
+      where: { companyId },
+      include: { workItem: true, updatedByEmployee: true },
+      orderBy: { updatedAt: 'desc' }
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      companyId: row.companyId,
+      workItemId: row.workItemId,
+      workCode: row.workItem.workCode,
+      team: row.workItem.team,
+      lastDecisionId: row.lastDecisionId,
+      progressState: row.progressState,
+      progressPercent: row.progressPercent,
+      note: row.note,
+      updatedByEmployeeId: row.updatedByEmployeeId ?? '',
+      updatedByEmployeeCode: row.updatedByEmployee?.employeeCode ?? '',
+      updatedAt: row.updatedAt.toISOString()
+    }));
+  }
+
+  async upsertWorkExecutionProgress(input: {
+    companyId: string;
+    workCodeOrId: string;
+    progressState: 'Not_Started' | 'In_Progress' | 'Blocked' | 'Completed';
+    progressPercent: number;
+    note: string | null;
+    lastDecisionId: string | null;
+    updatedByEmployeeId: string;
+  }): Promise<WorkExecutionProgressEntity> {
+    return this.prisma.$transaction(async (tx) => {
+      const workItem = await tx.workItem.findFirst({
+        where: {
+          companyId: input.companyId,
+          OR: [{ id: input.workCodeOrId }, { workCode: input.workCodeOrId }]
+        }
+      });
+      if (!workItem) {
+        throw new AppError(404, 'WORK_ITEM_NOT_FOUND', `Work item ${input.workCodeOrId} not found`);
+      }
+
+      const actor = await tx.employee.findFirst({
+        where: { id: input.updatedByEmployeeId, companyId: input.companyId }
+      });
+      if (!actor) {
+        throw new AppError(
+          403,
+          'EMPLOYEE_RECORD_REQUIRED',
+          'Updating employee record does not belong to this company'
+        );
+      }
+
+      let resolvedDecisionId: string | null = null;
+      if (input.lastDecisionId) {
+        const decision = await tx.decision.findFirst({
+          where: {
+            companyId: input.companyId,
+            OR: [{ id: input.lastDecisionId }, { decisionCode: input.lastDecisionId }]
+          }
+        });
+        if (!decision) {
+          throw new AppError(
+            404,
+            'DECISION_NOT_FOUND',
+            `Decision ${input.lastDecisionId} not found in company ${input.companyId}`
+          );
+        }
+        resolvedDecisionId = decision.id;
+      }
+
+      const saved = await tx.workExecutionProgress.upsert({
+        where: { workItemId: workItem.id },
+        create: {
+          companyId: input.companyId,
+          workItemId: workItem.id,
+          lastDecisionId: resolvedDecisionId,
+          progressState: input.progressState,
+          progressPercent: input.progressPercent,
+          note: input.note,
+          updatedByEmployeeId: actor.id
+        },
+        update: {
+          lastDecisionId: resolvedDecisionId,
+          progressState: input.progressState,
+          progressPercent: input.progressPercent,
+          note: input.note,
+          updatedByEmployeeId: actor.id
+        },
+        include: { workItem: true, updatedByEmployee: true }
+      });
+
+      return {
+        id: saved.id,
+        companyId: saved.companyId,
+        workItemId: saved.workItemId,
+        workCode: saved.workItem.workCode,
+        team: saved.workItem.team,
+        lastDecisionId: saved.lastDecisionId,
+        progressState: saved.progressState,
+        progressPercent: saved.progressPercent,
+        note: saved.note,
+        updatedByEmployeeId: saved.updatedByEmployeeId ?? actor.id,
+        updatedByEmployeeCode: saved.updatedByEmployee?.employeeCode ?? actor.employeeCode,
+        updatedAt: saved.updatedAt.toISOString()
+      };
+    });
+  }
+}
+
 /**
- * Explicit fail-loud repository for M2 workspace extensions whose Prisma tables
- * (`role_seats`, `hr_team_assignments`, `work_execution_progress`) are owned by
- * the database workstream and not yet present in `server/prisma/schema.prisma`.
- * Never fakes persistence with mock success.
+ * Legacy fail-loud stub retained only for unit tests that explicitly verify missing-schema handling.
+ * Production server wiring in `index.ts` now uses `PrismaWorkspaceExtensionRepository`.
  */
 export class PrismaPendingExtensionRepository implements WorkspaceExtensionRepository {
   private pendingError(feature: string): never {
@@ -1149,7 +1605,66 @@ export class PrismaPendingExtensionRepository implements WorkspaceExtensionRepos
   }
 }
 
+export class PrismaAuditLogRepository implements AuditLogRepository {
+  constructor(private readonly prisma: PrismaClient) {}
+
+  async recordAuditLog(input: {
+    companyId: string;
+    actorUserId: string | null;
+    action: string;
+    targetType: string;
+    targetId: string;
+    summary: string;
+  }): Promise<AuditLogEntity> {
+    const row = await this.prisma.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        actorUserId: input.actorUserId,
+        action: input.action,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        summary: input.summary
+      }
+    });
+    return {
+      id: row.id,
+      companyId: row.companyId,
+      actorUserId: row.actorUserId,
+      action: row.action,
+      targetType: row.targetType,
+      targetId: row.targetId,
+      summary: row.summary,
+      createdAt: row.createdAt.toISOString()
+    };
+  }
+
+  async listAuditLogs(companyId: string, limit = 50): Promise<AuditLogEntity[]> {
+    const rows = await this.prisma.auditLog.findMany({
+      where: { companyId },
+      orderBy: { createdAt: 'desc' },
+      take: limit
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      companyId: row.companyId,
+      actorUserId: row.actorUserId,
+      action: row.action,
+      targetType: row.targetType,
+      targetId: row.targetId,
+      summary: row.summary,
+      createdAt: row.createdAt.toISOString()
+    }));
+  }
+}
+
 export class PrismaPendingAuditLogRepository implements AuditLogRepository {
+  async recordAuditLog(): Promise<AuditLogEntity> {
+    throw new AppError(
+      501,
+      'SCHEMA_DEPENDENCY_PENDING',
+      'Audit logs require an audit_logs table in server/prisma/schema.prisma'
+    );
+  }
   async listAuditLogs(): Promise<AuditLogEntity[]> {
     throw new AppError(
       501,

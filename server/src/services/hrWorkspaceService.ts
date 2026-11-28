@@ -14,7 +14,8 @@ import { computeDecisionRipple } from './rippleEngine.js';
 
 export function projectDecisionForViewer(
   decision: DecisionEntity,
-  viewerClearance: Clearance
+  viewerClearance: Clearance,
+  isCompanyAdmin = false
 ): RedactedDecisionDto & { originalAuthorCode: string; originalAuthorTeam: string } {
   const redacted = redactDecisionForViewer(
     {
@@ -36,7 +37,8 @@ export function projectDecisionForViewer(
       : decision.decisionType === 'Reverse' || decision.reversesDecisionCode
         ? 'Withdrawn_Review'
         : 'Active',
-    [decision.rootWorkCode]
+    [decision.rootWorkCode],
+    isCompanyAdmin
   );
 
   return {
@@ -46,9 +48,18 @@ export function projectDecisionForViewer(
   };
 }
 
+/**
+ * Authorizes execution-progress edits on `workItemTeam`.
+ * Allowed only for:
+ *  - Company Admin in the same company
+ *  - Same-team Manager (`Employee.role === 'Manager'` and `Employee.team === workItemTeam`)
+ *  - Active holder of a `TEAM_LEAD` RoleSeat in the same company explicitly assigned to `workItemTeam`
+ * Generic tracking seats (`HR`, `ROLE_MEMBER`) grant zero progress-edit permission.
+ */
 export function assertCanUpdateTeamProgress(
   membership: MembershipContext,
-  workItemTeam: string
+  workItemTeam: string,
+  userRoleSeats: RoleSeatEntity[] = []
 ): EmployeeEntity {
   if (!membership.employee) {
     throw new AppError(
@@ -62,26 +73,42 @@ export function assertCanUpdateTeamProgress(
     return membership.employee;
   }
 
-  const isTeamManager =
+  const normalizedTargetTeam = workItemTeam.toLowerCase();
+  const isSameTeamManager =
     membership.employee.role.toLowerCase() === 'manager' &&
-    membership.employee.team.toLowerCase() === workItemTeam.toLowerCase();
+    membership.employee.team.toLowerCase() === normalizedTargetTeam;
 
-  if (!isTeamManager) {
-    throw new AppError(
-      403,
-      'TEAM_LEAD_REQUIRED',
-      `Only the Team Lead (Manager) of team "${workItemTeam}" or a Company Admin may update execution progress`
-    );
+  if (isSameTeamManager) {
+    return membership.employee;
   }
 
-  return membership.employee;
+  const hasAssignedTeamLeadSeat = userRoleSeats.some(
+    (seat) =>
+      seat.companyId === membership.company.id &&
+      seat.seatType === 'TEAM_LEAD' &&
+      seat.activeUserId !== null &&
+      seat.activeUserId === membership.employee!.userId &&
+      (seat.activeEmployeeId === null || seat.activeEmployeeId === membership.employee!.id) &&
+      seat.assignedTeams.some((team) => team.toLowerCase() === normalizedTargetTeam)
+  );
+
+  if (hasAssignedTeamLeadSeat) {
+    return membership.employee;
+  }
+
+  throw new AppError(
+    403,
+    'TEAM_LEAD_REQUIRED',
+    `Only a Manager or delegated TEAM_LEAD seat for team "${workItemTeam}" or a Company Admin may update execution progress`
+  );
 }
 
-export async function getHrAssignedTeamsTracking(params: {
+export async function getAssignedTeamsTracking(params: {
   companyId: string;
   userId: string;
   membership: MembershipContext;
   requestedTeam?: string;
+  legacyHrErrorCodes?: boolean;
   workbookRepo: WorkbookRepository;
   extensionRepo: WorkspaceExtensionRepository;
 }): Promise<{
@@ -96,27 +123,29 @@ export async function getHrAssignedTeamsTracking(params: {
       ownerCode: string;
       team: string;
       status: 'Open' | 'Closed';
+      visibility: Clearance;
+      isRedacted: boolean;
       executionProgress: WorkExecutionProgressEntity | null;
     }>;
   }>;
 }> {
-  const allSeats = await params.extensionRepo.findRoleSeatsForUser(
+  const roleSeats = await params.extensionRepo.findRoleSeatsForUser(
     params.companyId,
     params.userId
   );
-  const hrSeats = allSeats.filter((s) => s.seatType === 'HR');
 
-  if (hrSeats.length === 0 && !params.membership.isAdmin) {
+  if (roleSeats.length === 0 && !params.membership.isAdmin) {
     throw new AppError(
       403,
-      'HR_ROLE_SEAT_REQUIRED',
-      'No active HR role seat is assigned to your account in this company'
+      params.legacyHrErrorCodes ? 'HR_ROLE_SEAT_REQUIRED' : 'ROLE_SEAT_REQUIRED',
+      'No active role seat is assigned to your account in this company'
     );
   }
 
-  // HR sees ONLY teams explicitly assigned to their HR role seat(s), NEVER downward org hierarchy.
+  // Scope strictly to teams explicitly assigned to the active holder's role seat(s),
+  // regardless of department/seatType, and never via downward org-hierarchy traversal.
   const assignedTeamSet = new Set<string>();
-  for (const seat of hrSeats) {
+  for (const seat of roleSeats) {
     for (const team of seat.assignedTeams) {
       assignedTeamSet.add(team);
     }
@@ -125,16 +154,17 @@ export async function getHrAssignedTeamsTracking(params: {
   if (params.requestedTeam && !assignedTeamSet.has(params.requestedTeam)) {
     throw new AppError(
       403,
-      'UNASSIGNED_HR_TEAM',
-      `Team "${params.requestedTeam}" is not explicitly assigned to your HR role seat`
+      params.legacyHrErrorCodes ? 'UNASSIGNED_HR_TEAM' : 'UNASSIGNED_TEAM',
+      `Team "${params.requestedTeam}" is not explicitly assigned to your role seat`
     );
   }
 
   const assignedTeams = [...assignedTeamSet].sort();
   if (assignedTeams.length === 0) {
-    return { assignedTeams: [], roleSeats: hrSeats, trackedDecisions: [] };
+    return { assignedTeams: [], roleSeats, trackedDecisions: [] };
   }
 
+  // Always evaluate R4 redaction and Confidential work-item masking using the ACTIVE viewer's own clearance.
   const viewerClearance: Clearance = params.membership.employee?.clearance ?? 'Internal';
   const [decisions, dataset, progressRows] = await Promise.all([
     params.workbookRepo.listDecisions(params.companyId),
@@ -154,18 +184,22 @@ export async function getHrAssignedTeamsTracking(params: {
       ownerCode: string;
       team: string;
       status: 'Open' | 'Closed';
+      visibility: Clearance;
+      isRedacted: boolean;
       executionProgress: WorkExecutionProgressEntity | null;
     }>;
   }> = [];
 
   if (!dataset) {
-    return { assignedTeams, roleSeats: hrSeats, trackedDecisions };
+    return { assignedTeams, roleSeats, trackedDecisions };
   }
 
   for (const dec of decisions) {
     // Run FULL PS-02 ripple traversal first without cutting off dependency chains,
-    // then project onto HR's explicitly assigned teams + enforce active viewer's R4 clearance!
-    const ripple = computeDecisionRipple(dataset, dec.decisionCode, viewerClearance);
+    // then project onto the seat's explicitly assigned teams + enforce active viewer's clearance.
+    const ripple = computeDecisionRipple(dataset, dec.decisionCode, viewerClearance, {
+      isAdmin: params.membership.isAdmin
+    });
     const assignedAffected = ripple.affectedNodes.filter((node) =>
       filterTeams.has(node.team)
     );
@@ -185,6 +219,8 @@ export async function getHrAssignedTeamsTracking(params: {
         ownerCode: node.ownerId,
         team: node.team,
         status: node.status,
+        visibility: node.visibility,
+        isRedacted: node.isRedacted ?? false,
         executionProgress: progressByWorkCode.get(node.workId) ?? null
       }))
     });
@@ -192,7 +228,9 @@ export async function getHrAssignedTeamsTracking(params: {
 
   return {
     assignedTeams,
-    roleSeats: hrSeats,
+    roleSeats,
     trackedDecisions
   };
 }
+
+export const getHrAssignedTeamsTracking = getAssignedTeamsTracking;

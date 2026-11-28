@@ -208,7 +208,18 @@ export function createAuthRouter(
       }
 
       let memberships: Array<
-        MembershipContext & { assignedHrTeams: string[]; seatCodes: string[] }
+        MembershipContext & {
+          assignedTeams: string[];
+          assignedHrTeams: string[];
+          roleSeats: Array<{
+            id: string;
+            seatCode: string;
+            seatType: string;
+            roleLabel: string | null;
+            assignedTeams: string[];
+          }>;
+          seatCodes: string[];
+        }
       > = [];
 
       if (authRepo) {
@@ -218,12 +229,21 @@ export function createAuthRouter(
             const seats = extensionRepo
               ? await extensionRepo.findRoleSeatsForUser(m.company.id, user.id)
               : [];
-            const hrTeams = seats
-              .filter((s) => s.seatType === 'HR')
-              .flatMap((s) => s.assignedTeams);
+            const assignedTeams = [
+              ...new Set(seats.flatMap((s) => s.assignedTeams))
+            ].sort();
             return {
               ...m,
-              assignedHrTeams: [...new Set(hrTeams)].sort(),
+              assignedTeams,
+              // Compatibility alias retained for existing clients
+              assignedHrTeams: assignedTeams,
+              roleSeats: seats.map((s) => ({
+                id: s.id,
+                seatCode: s.seatCode,
+                seatType: s.seatType,
+                roleLabel: s.roleLabel,
+                assignedTeams: s.assignedTeams
+              })),
               seatCodes: seats.map((s) => s.seatCode)
             };
           })

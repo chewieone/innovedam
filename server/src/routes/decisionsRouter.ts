@@ -31,9 +31,10 @@ export function createDecisionsRouter(
       const companyId = String(req.params.companyId);
       const viewerClearance: Clearance =
         req.companyMembership?.employee?.clearance ?? req.authUser?.clearance ?? 'Internal';
+      const isAdmin = req.companyMembership?.isAdmin ?? false;
 
       const decisions = await workbookRepo.listDecisions(companyId);
-      const projected = decisions.map((d) => projectDecisionForViewer(d, viewerClearance));
+      const projected = decisions.map((d) => projectDecisionForViewer(d, viewerClearance, isAdmin));
       res.status(200).json({ items: projected });
     } catch (err) {
       next(err);
@@ -67,7 +68,13 @@ export function createDecisionsRouter(
         decisionText: parsed.decisionText
       });
 
-      res.status(201).json(projectDecisionForViewer(created, decider.clearance));
+      res.status(201).json(
+        projectDecisionForViewer(
+          created,
+          decider.clearance,
+          req.companyMembership?.isAdmin ?? false
+        )
+      );
     } catch (err) {
       next(err);
     }
@@ -94,7 +101,7 @@ export function createDecisionsRouter(
         const decisionKey = String(req.params.decisionId);
         const approved = await workbookRepo.approveDecision(companyId, decisionKey);
         const viewerClearance: Clearance = m.employee?.clearance ?? 'Internal';
-        res.status(200).json(projectDecisionForViewer(approved, viewerClearance));
+        res.status(200).json(projectDecisionForViewer(approved, viewerClearance, m.isAdmin));
       } catch (err) {
         next(err);
       }
@@ -138,7 +145,7 @@ export function createDecisionsRouter(
           visibility: parsed.visibility
         });
 
-        res.status(201).json(projectDecisionForViewer(reversal, m.employee.clearance));
+        res.status(201).json(projectDecisionForViewer(reversal, m.employee.clearance, m.isAdmin));
       } catch (err) {
         next(err);
       }
@@ -165,7 +172,9 @@ export function createDecisionsRouter(
 
         const viewerClearance: Clearance =
           req.companyMembership?.employee?.clearance ?? req.authUser?.clearance ?? 'Internal';
-        const ripple = computeDecisionRipple(dataset, decisionId, viewerClearance);
+        const ripple = computeDecisionRipple(dataset, decisionId, viewerClearance, {
+          isAdmin: req.companyMembership?.isAdmin ?? false
+        });
         res.status(200).json(ripple);
       } catch (err) {
         next(err);
@@ -197,7 +206,9 @@ export function createDecisionsRouter(
 
         const viewerClearance: Clearance =
           req.companyMembership?.employee?.clearance ?? req.authUser?.clearance ?? 'Internal';
-        const ripple = computeDecisionRipple(dataset, decisionId, viewerClearance);
+        const ripple = computeDecisionRipple(dataset, decisionId, viewerClearance, {
+          isAdmin: req.companyMembership?.isAdmin ?? false
+        });
 
         if (format === 'json') {
           res.setHeader(

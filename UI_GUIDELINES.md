@@ -39,10 +39,10 @@ Consistent radius, padding and elevation from tokens. Nested surfaces follow the
 
 ## Navigation
 Persistent app shell across authenticated views:
-- **Approved Member Views:** `My Workspace` (My Team + My Work with Team Lead progress controls + My Decisions), `PS-02 Ripple Solver` (Decisions list & full React Flow ripple graph), `Org Directory`.
-- **HR Role Seat View (assignment-gated):** `HR Assigned Teams` (tracks decision follow-through & Team Lead execution progress strictly across explicitly assigned teams; shows original decision author and successor-inherited tracking while obeying R4 redaction).
+- **Approved Member Views:** `My Workspace` (My Team + My Work with Team Lead / delegated `TEAM_LEAD` progress controls + My Decisions), `PS-02 Ripple Solver` (Decisions list & full React Flow ripple graph with R4 + `Confidential Deliverable` masking), `Org Directory`.
+- **Role Seat View (assignment-gated):** `Assigned Teams` (tracks decision follow-through & execution progress strictly across teams explicitly assigned to the user's `RoleSeat`—whether `HR`, `TEAM_LEAD`, or `ROLE_MEMBER`; shows original decision author and successor-inherited tracking while obeying active viewer clearance).
 - **Manager / Admin Views (role-gated):** `Onboarding Queue` (MyGate pending approvals).
-- **Admin Views:** `Role & HR Assignments` (assign HR teams & perform successor handoffs), `Workbook Import` (`.xlsx` upload & schema validation summary).
+- **Admin Views:** `Org Hierarchy Editor` (create/edit employees, teams, roles, reporting lines), `Role Seats & Handovers` (assign teams & perform successor handoffs), `Workbook Import` (`.xlsx` upload & schema validation summary).
 - **Pending Member View:** Dedicated `Pending Approval` status screen showing requested team/manager and blocking workspace access until approved.
 - Active route state is always clearly visible; header displays current user, team, role seat (if assigned), and `Internal` vs `Confidential` clearance badge.
 

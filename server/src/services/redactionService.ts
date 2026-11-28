@@ -42,14 +42,22 @@ export function buildSafeActionContext(params: {
   return `Confidential ${params.decisionType.toLowerCase()} decision (${params.decisionId}) impacts open work (${deliverablesText}). Review schedule/dependencies with ${params.deciderTeam ?? 'your manager'}.`;
 }
 
+/**
+ * Redacts Confidential decisions for Internal clearance per PS-02 R4.
+ * The optional `isCompanyAdmin` parameter represents the app-level same-company Admin override
+ * (defaults to false so standalone PS-02 rule evaluation remains strictly R4-compliant).
+ */
 export function redactDecisionForViewer(
   decision: DecisionRecord,
   viewerClearance: Clearance,
   actionState: NotificationActionState | 'None',
-  affectedOpenDeliverables: string[] = []
+  affectedOpenDeliverables: string[] = [],
+  isCompanyAdmin = false
 ): RedactedDecisionDto {
   const mustRedact =
-    viewerClearance === 'Internal' && decision.visibility === 'Confidential';
+    !isCompanyAdmin &&
+    viewerClearance === 'Internal' &&
+    decision.visibility === 'Confidential';
 
   const safeActionContext = buildSafeActionContext({
     decisionId: decision.decisionId,
@@ -89,5 +97,37 @@ export function redactDecisionForViewer(
     isRedacted: false,
     decisionText: decision.decisionText,
     safeActionContext: decision.decisionText
+  };
+}
+
+/**
+ * Masks Confidential work-item fields unless viewer has Confidential clearance
+ * or is an authenticated Admin of the same company (`isCompanyAdmin = true`).
+ * Work-item ownership alone grants NO clearance bypass.
+ */
+export function redactWorkItemForViewer<
+  T extends { deliverable: string; visibility: Clearance; dueDate?: string | null }
+>(
+  item: T,
+  viewerClearance: Clearance,
+  isCompanyAdmin = false
+): T & { isRedacted: boolean } {
+  const mustRedact =
+    !isCompanyAdmin &&
+    item.visibility === 'Confidential' &&
+    viewerClearance === 'Internal';
+
+  if (!mustRedact) {
+    return {
+      ...item,
+      isRedacted: false
+    };
+  }
+
+  return {
+    ...item,
+    deliverable: 'Confidential Deliverable',
+    ...(Object.prototype.hasOwnProperty.call(item, 'dueDate') ? { dueDate: null } : {}),
+    isRedacted: true
   };
 }

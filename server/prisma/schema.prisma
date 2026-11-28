@@ -36,6 +36,7 @@ enum NotificationActionState {
 enum RoleSeatType {
   HR
   TEAM_LEAD
+  ROLE_MEMBER
 }
 
 enum ExecutionProgressState {
@@ -60,6 +61,7 @@ model User {
   reviewedRequests   OnboardingRequest[] @relation("ReviewerUser")
   activeRoleSeats    RoleSeat[]          @relation("RoleSeatActiveUser")
   hrTeamAssignments  HrTeamAssignment[]  @relation("HrAssignmentCreator")
+  auditLogs          AuditLog[]          @relation("AuditActorUser")
 
   @@map("users")
 }
@@ -83,6 +85,7 @@ model Company {
   roleSeats             RoleSeat[]
   hrTeamAssignments     HrTeamAssignment[]
   workExecutionProgress WorkExecutionProgress[]
+  auditLogs             AuditLog[]
 
   @@index([adminUserId])
   @@map("companies")
@@ -272,6 +275,7 @@ model RoleSeat {
   companyId        String       @map("company_id")
   seatCode         String       @map("seat_code")
   seatType         RoleSeatType @map("seat_type")
+  roleLabel        String?      @map("role_label")
   activeUserId     String?      @map("active_user_id")
   activeEmployeeId String?      @map("active_employee_id")
   createdAt        DateTime     @default(now()) @map("created_at")
@@ -325,4 +329,21 @@ model WorkExecutionProgress {
 
   @@index([companyId, workItemId])
   @@map("work_execution_progress")
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  companyId   String   @map("company_id")
+  actorUserId String?  @map("actor_user_id")
+  action      String
+  targetType  String   @map("target_type")
+  targetId    String   @map("target_id")
+  summary     String
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  actorUser User?   @relation("AuditActorUser", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@map("audit_logs")
 }

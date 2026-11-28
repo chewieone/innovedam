@@ -10,6 +10,7 @@ import type {
 import {
   buildSafeActionContext,
   redactDecisionForViewer,
+  redactWorkItemForViewer,
   type DecisionRecord
 } from './redactionService.js';
 
@@ -45,15 +46,22 @@ export interface RippleDataset {
   decisions: DecisionRecord[];
 }
 
+export interface RippleViewerContext {
+  isAdmin?: boolean;
+}
+
 /**
- * Deterministic PS-02 ripple traversal enforcing Rules R1-R5.
- * Never assumes client-side filtering; caller must pass authenticated viewerClearance.
+ * Deterministic PS-02 ripple traversal enforcing Rules R1-R5 and Confidential work-item masking.
+ * Standalone calls without `viewerContext.isAdmin` evaluate pure PS-02 baseline rules.
  */
 export function computeDecisionRipple(
   dataset: RippleDataset,
   decisionId: string,
-  viewerClearance: Clearance
+  viewerClearance: Clearance,
+  viewerContext: RippleViewerContext = {}
 ): RippleResponseDto {
+  const isCompanyAdmin = viewerContext.isAdmin ?? false;
+
   const decisionById = new Map(dataset.decisions.map((d) => [d.decisionId, d]));
   const workItemById = new Map(dataset.workItems.map((w) => [w.workId, w]));
   const employeeById = new Map(dataset.employees.map((e) => [e.employeeId, e]));
@@ -134,14 +142,21 @@ export function computeDecisionRipple(
     const isClosed = item.status === 'Closed';
     const notifiesOwner = triggered && !isClosed;
 
+    const redactedItem = redactWorkItemForViewer(
+      { deliverable: item.deliverable, visibility: item.visibility },
+      viewerClearance,
+      isCompanyAdmin
+    );
+
     affectedNodes.push({
       workId: item.workId,
       programId: item.programId,
-      deliverable: item.deliverable,
+      deliverable: redactedItem.deliverable,
       ownerId: item.ownerId,
       team: item.team,
       status: item.status,
       visibility: item.visibility,
+      isRedacted: redactedItem.isRedacted,
       hopDepth,
       isRoot: item.workId === scopeRootWorkId,
       isClosedPassThrough: isClosed,
@@ -164,11 +179,28 @@ export function computeDecisionRipple(
       const owner = employeeById.get(ownerId);
       const ownerClearance: Clearance = owner?.clearance ?? 'Internal';
       const ownerTeam = owner?.team ?? openItems[0]?.team ?? 'Unknown';
-      const openWorkLabels = openItems.map((i) => `${i.workId} (${i.deliverable})`);
+
+      // Recipient preview must obey BOTH caller access and the recipient's own clearance;
+      // never project caller Admin override onto an Internal recipient's preview.
+      const callerAllowsConfidential = isCompanyAdmin || viewerClearance === 'Confidential';
+      const recipientAllowsConfidential = ownerClearance === 'Confidential';
+      const previewAllowsConfidential = callerAllowsConfidential && recipientAllowsConfidential;
+
+      const effectiveItemClearance: Clearance = previewAllowsConfidential
+        ? 'Confidential'
+        : 'Internal';
+
+      const openWorkLabels = openItems.map((i) => {
+        const masked = redactWorkItemForViewer(
+          { deliverable: i.deliverable, visibility: i.visibility },
+          effectiveItemClearance,
+          false
+        );
+        return `${i.workId} (${masked.deliverable})`;
+      });
 
       const mustRedactForRecipient =
-        (viewerClearance === 'Internal' || ownerClearance === 'Internal') &&
-        decision.visibility === 'Confidential';
+        decision.visibility === 'Confidential' && !previewAllowsConfidential;
 
       const safeContext = mustRedactForRecipient
         ? buildSafeActionContext({
@@ -203,7 +235,8 @@ export function computeDecisionRipple(
     decision,
     viewerClearance,
     actionState,
-    viewerAffectedLabels
+    viewerAffectedLabels,
+    isCompanyAdmin
   );
 
   return {

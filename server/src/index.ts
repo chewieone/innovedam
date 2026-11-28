@@ -2,12 +2,12 @@ import { PrismaClient } from '@prisma/client';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import {
+  PrismaAuditLogRepository,
   PrismaAuthRepository,
   PrismaCompanyRepository,
   PrismaOnboardingRepository,
-  PrismaPendingAuditLogRepository,
-  PrismaPendingExtensionRepository,
-  PrismaWorkbookRepository
+  PrismaWorkbookRepository,
+  PrismaWorkspaceExtensionRepository
 } from './repositories/prismaRepositories.js';
 
 const prisma = env.databaseUrl ? new PrismaClient() : null;
@@ -20,8 +20,8 @@ const app = createApp({
         companyRepo: new PrismaCompanyRepository(prisma),
         onboardingRepo: new PrismaOnboardingRepository(prisma),
         workbookRepo: new PrismaWorkbookRepository(prisma),
-        extensionRepo: new PrismaPendingExtensionRepository(),
-        auditLogRepo: new PrismaPendingAuditLogRepository()
+        extensionRepo: new PrismaWorkspaceExtensionRepository(prisma),
+        auditLogRepo: new PrismaAuditLogRepository(prisma)
       }
     : {}),
   probeDb: async () => {

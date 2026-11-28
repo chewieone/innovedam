@@ -432,6 +432,72 @@ export class InMemoryTestBackend {
     getRippleDataset: async (companyId) => this.buildRippleDatasetSync(companyId),
     listEmployees: async (companyId) =>
       [...this.employees.values()].filter((e) => e.companyId === companyId),
+    createEmployee: async (input) => {
+      const count = [...this.employees.values()].filter((e) => e.companyId === input.companyId).length;
+      const employeeCode = input.employeeCode ?? `EMP-${String(count + 1).padStart(3, '0')}`;
+      const dup = [...this.employees.values()].find(
+        (e) => e.companyId === input.companyId && e.employeeCode === employeeCode
+      );
+      if (dup) throw new AppError(409, 'EMPLOYEE_CODE_EXISTS', 'Duplicate employee code');
+
+      let resolvedManagerId: string | null = null;
+      if (input.managerId) {
+        const mgr = [...this.employees.values()].find(
+          (e) =>
+            e.companyId === input.companyId &&
+            (e.id === input.managerId || e.employeeCode === input.managerId)
+        );
+        if (!mgr) throw new AppError(404, 'MANAGER_NOT_FOUND', 'Manager not found');
+        resolvedManagerId = mgr.id;
+      }
+
+      const id = this.nextId('emp');
+      const created: EmployeeEntity = {
+        id,
+        companyId: input.companyId,
+        employeeCode,
+        userId: null,
+        team: input.team,
+        role: input.role,
+        managerId: resolvedManagerId,
+        clearance: input.clearance ?? 'Internal'
+      };
+      this.employees.set(id, created);
+      return created;
+    },
+    updateEmployee: async (input) => {
+      const existing = [...this.employees.values()].find(
+        (e) =>
+          e.companyId === input.companyId &&
+          (e.id === input.employeeKey || e.employeeCode === input.employeeKey)
+      );
+      if (!existing) throw new AppError(404, 'EMPLOYEE_NOT_FOUND', 'Employee not found');
+
+      if (input.managerId !== undefined) {
+        if (input.managerId === null || input.managerId === '') {
+          existing.managerId = null;
+        } else {
+          const mgr = [...this.employees.values()].find(
+            (e) =>
+              e.companyId === input.companyId &&
+              (e.id === input.managerId || e.employeeCode === input.managerId)
+          );
+          if (!mgr) throw new AppError(404, 'MANAGER_NOT_FOUND', 'Manager not found');
+          let cursor: string | null = mgr.id;
+          while (cursor) {
+            if (cursor === existing.id) {
+              throw new AppError(400, 'INVALID_MANAGER_CYCLE', 'Manager cycle detected');
+            }
+            cursor = this.employees.get(cursor)?.managerId ?? null;
+          }
+          existing.managerId = mgr.id;
+        }
+      }
+      if (input.team !== undefined) existing.team = input.team;
+      if (input.role !== undefined) existing.role = input.role;
+      if (input.clearance !== undefined) existing.clearance = input.clearance;
+      return existing;
+    },
     listWorkItems: async (companyId) => ({
       workItems: [...this.workItems.values()].filter((w) => w.companyId === companyId),
       dependencies: this.dependencies.filter((d) => d.companyId === companyId)
@@ -525,15 +591,32 @@ export class InMemoryTestBackend {
       companyId: string;
       seatCode: string;
       seatType: RoleSeatType;
+      roleLabel?: string | null;
       activeUserId: string | null;
       activeEmployeeId: string | null;
     }) => {
+      if (input.activeUserId) {
+        const company = this.companies.get(input.companyId);
+        const memberEmp = [...this.employees.values()].find(
+          (e) => e.companyId === input.companyId && e.userId === input.activeUserId
+        );
+        if (!memberEmp && company?.adminUserId !== input.activeUserId) {
+          throw new AppError(403, 'FORBIDDEN_TENANT_ACCESS', 'User not in company');
+        }
+      }
+      if (input.activeEmployeeId) {
+        const emp = this.employees.get(input.activeEmployeeId);
+        if (!emp || emp.companyId !== input.companyId) {
+          throw new AppError(404, 'EMPLOYEE_NOT_FOUND', 'Employee not found in company');
+        }
+      }
       const id = this.nextId('seat');
       const seat: RoleSeatEntity = {
         id,
         companyId: input.companyId,
         seatCode: input.seatCode,
         seatType: input.seatType,
+        roleLabel: input.roleLabel ?? null,
         activeUserId: input.activeUserId,
         activeEmployeeId: input.activeEmployeeId,
         assignedTeams: []
@@ -558,8 +641,21 @@ export class InMemoryTestBackend {
       if (!seat || seat.companyId !== companyId) {
         throw new AppError(404, 'ROLE_SEAT_NOT_FOUND', 'Role seat not found');
       }
+      const company = this.companies.get(companyId);
+      const memberEmp = [...this.employees.values()].find(
+        (e) => e.companyId === companyId && e.userId === successorUserId
+      );
+      if (!memberEmp && company?.adminUserId !== successorUserId) {
+        throw new AppError(403, 'FORBIDDEN_TENANT_ACCESS', 'Successor user not in company');
+      }
+      if (successorEmployeeId) {
+        const emp = this.employees.get(successorEmployeeId);
+        if (!emp || emp.companyId !== companyId) {
+          throw new AppError(404, 'EMPLOYEE_NOT_FOUND', 'Successor employee not in company');
+        }
+      }
       seat.activeUserId = successorUserId;
-      seat.activeEmployeeId = successorEmployeeId;
+      seat.activeEmployeeId = successorEmployeeId ?? memberEmp?.id ?? null;
       return seat;
     },
     listWorkExecutionProgress: async (companyId) =>
@@ -576,6 +672,16 @@ export class InMemoryTestBackend {
       const workItem = [...this.workItems.values()].find(
         (w) => w.companyId === input.companyId && w.workCode === input.workCodeOrId
       )!;
+      if (input.lastDecisionId) {
+        const dec = [...this.decisions.values()].find(
+          (d) =>
+            d.companyId === input.companyId &&
+            (d.id === input.lastDecisionId || d.decisionCode === input.lastDecisionId)
+        );
+        if (!dec) {
+          throw new AppError(404, 'DECISION_NOT_FOUND', 'Decision not found in company');
+        }
+      }
       const actor = this.employees.get(input.updatedByEmployeeId)!;
       const row: WorkExecutionProgressEntity = {
         id: this.nextId('prog'),

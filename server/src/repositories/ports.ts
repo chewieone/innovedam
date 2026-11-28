@@ -1,15 +1,16 @@
 import type {
+  AuditLogDto,
   Clearance,
   DecisionStatus,
+  ExecutionProgressState,
   NotificationActionState,
   OnboardingStatus,
+  RoleSeatDto,
+  RoleSeatType,
   WorkbookPayload,
+  WorkExecutionProgressDto,
   WorkItemStatus
 } from '@innovedam/shared';
-import type {
-  ExecutionProgressState,
-  RoleSeatType
-} from '../schemas/backendSchemas.js';
 import type { RippleDataset } from '../services/rippleEngine.js';
 
 export interface UserEntity {
@@ -112,30 +113,9 @@ export interface ImpactNotificationEntity {
   createdAt: string;
 }
 
-export interface RoleSeatEntity {
-  id: string;
-  companyId: string;
-  seatCode: string;
-  seatType: RoleSeatType;
-  activeUserId: string | null;
-  activeEmployeeId: string | null;
-  assignedTeams: string[];
-}
-
-export interface WorkExecutionProgressEntity {
-  id: string;
-  companyId: string;
-  workItemId: string;
-  workCode: string;
-  team: string;
-  lastDecisionId: string | null;
-  progressState: ExecutionProgressState;
-  progressPercent: number;
-  note: string | null;
-  updatedByEmployeeId: string;
-  updatedByEmployeeCode: string;
-  updatedAt: string;
-}
+export type RoleSeatEntity = RoleSeatDto;
+export type WorkExecutionProgressEntity = WorkExecutionProgressDto;
+export type AuditLogEntity = AuditLogDto;
 
 export interface MembershipContext {
   company: CompanyEntity;
@@ -206,6 +186,22 @@ export interface WorkbookRepository {
   replaceCompanyDataset(companyId: string, payload: WorkbookPayload): Promise<ImportSummary>;
   getRippleDataset(companyId: string): Promise<RippleDataset | null>;
   listEmployees(companyId: string): Promise<EmployeeEntity[]>;
+  createEmployee(input: {
+    companyId: string;
+    employeeCode?: string;
+    team: string;
+    role: string;
+    managerId?: string | null;
+    clearance?: Clearance;
+  }): Promise<EmployeeEntity>;
+  updateEmployee(input: {
+    companyId: string;
+    employeeKey: string;
+    team?: string;
+    role?: string;
+    managerId?: string | null;
+    clearance?: Clearance;
+  }): Promise<EmployeeEntity>;
   listWorkItems(companyId: string): Promise<{
     workItems: WorkItemEntity[];
     dependencies: DependencyEntity[];
@@ -243,6 +239,7 @@ export interface WorkspaceExtensionRepository {
     companyId: string;
     seatCode: string;
     seatType: RoleSeatType;
+    roleLabel?: string | null;
     activeUserId: string | null;
     activeEmployeeId: string | null;
   }): Promise<RoleSeatEntity>;
@@ -271,17 +268,14 @@ export interface WorkspaceExtensionRepository {
   }): Promise<WorkExecutionProgressEntity>;
 }
 
-export interface AuditLogEntity {
-  id: string;
-  companyId: string;
-  actorUserId: string;
-  action: string;
-  targetType: string;
-  targetId: string;
-  summary: string;
-  createdAt: string;
-}
-
 export interface AuditLogRepository {
+  recordAuditLog(input: {
+    companyId: string;
+    actorUserId: string | null;
+    action: string;
+    targetType: string;
+    targetId: string;
+    summary: string;
+  }): Promise<AuditLogEntity>;
   listAuditLogs(companyId: string, limit?: number): Promise<AuditLogEntity[]>;
 }

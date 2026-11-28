@@ -11,7 +11,7 @@ import {
   CreateRoleSeatSchema,
   HandoffRoleSeatSchema
 } from '../schemas/backendSchemas.js';
-import { getHrAssignedTeamsTracking } from '../services/hrWorkspaceService.js';
+import { getAssignedTeamsTracking } from '../services/hrWorkspaceService.js';
 
 export function createHrRouter(
   companyRepo: CompanyRepository,
@@ -50,6 +50,7 @@ export function createHrRouter(
           companyId,
           seatCode: parsed.seatCode,
           seatType: parsed.seatType,
+          roleLabel: parsed.roleLabel ?? null,
           activeUserId: parsed.activeUserId ?? null,
           activeEmployeeId: parsed.activeEmployeeId ?? null
         });
@@ -107,6 +108,31 @@ export function createHrRouter(
   );
 
   router.get(
+    '/companies/:companyId/assigned-teams-tracking',
+    requireAuth,
+    tenant.requireApprovedMember,
+    async (req, res, next) => {
+      try {
+        const companyId = String(req.params.companyId);
+        const requestedTeam = req.query.team ? String(req.query.team) : undefined;
+        const tracking = await getAssignedTeamsTracking({
+          companyId,
+          userId: req.authUser!.userId,
+          membership: req.companyMembership!,
+          requestedTeam,
+          legacyHrErrorCodes: false,
+          workbookRepo,
+          extensionRepo
+        });
+        res.status(200).json(tracking);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // Compatibility alias retained for existing clients
+  router.get(
     '/companies/:companyId/hr/assigned-teams-tracking',
     requireAuth,
     tenant.requireApprovedMember,
@@ -114,11 +140,12 @@ export function createHrRouter(
       try {
         const companyId = String(req.params.companyId);
         const requestedTeam = req.query.team ? String(req.query.team) : undefined;
-        const tracking = await getHrAssignedTeamsTracking({
+        const tracking = await getAssignedTeamsTracking({
           companyId,
           userId: req.authUser!.userId,
           membership: req.companyMembership!,
           requestedTeam,
+          legacyHrErrorCodes: true,
           workbookRepo,
           extensionRepo
         });

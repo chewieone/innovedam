@@ -26,9 +26,10 @@ Database choice: PostgreSQL + Prisma ORM (decided 2026-11-28). Schema cleanly se
 | `users` | Real auth accounts (`email`, `password_hash`, `full_name`, `is_demo`) | Role C / Role A | scaffolded (M1) |
 | `companies` | Tenant workspaces created by a Company Admin (`name`, `slug`, `admin_user_id`) | Role C | scaffolded (M1) |
 | `onboarding_requests` | MyGate-style join requests (`company_id`, `user_id`, `requested_team`, `requested_role`, `target_manager_id`, `claimed_employee_id`, `status`, `reviewed_by_user_id`, `reviewed_at`) | Role C / Role A | scaffolded (M1) |
-| `role_seats` | Persistent role seats (`id`, `company_id`, `seat_code`, `seat_type`: `HR` / `TEAM_LEAD`, `active_user_id` nullable, `active_employee_id` nullable) enabling successor HR handoff without losing role-bound history | Role C | planned (M2) |
-| `hr_team_assignments` | Explicit HR-to-team mappings (`id`, `company_id`, `role_seat_id`, `team`, `assigned_by_user_id`) so HR sees only assigned teams, never every team below in org hierarchy | Role C | planned (M2) |
-| `work_execution_progress` | Team Lead (`role = Manager` in that team, or Admin) execution progress per resulting work item (`id`, `company_id`, `work_item_id` unique, `last_decision_id` nullable, `progress_state`: `Not_Started` / `In_Progress` / `Blocked` / `Completed`, `progress_percent`, `note`, `updated_by_employee_id`, `updated_at`), decoupled from `decisions.status` and `work_items.status` | Role C | planned (M2) |
+| `role_seats` | Persistent role seats (`id`, `company_id`, `seat_code`, `seat_type`: `HR` / `TEAM_LEAD` / `ROLE_MEMBER`, `role_label` nullable, `active_user_id` nullable, `active_employee_id` nullable) enabling company-wide role-bound successor handoff without losing decision history | Backend + DB | migrated (additive) |
+| `hr_team_assignments` | Explicit seat-to-team mappings (`id`, `company_id`, `role_seat_id`, `team`, `assigned_by_user_id`; table name retained to preserve applied init migration) so role holders see only explicitly assigned teams, never every team below in org hierarchy | Backend + DB | migrated |
+| `work_execution_progress` | Team Lead (`role = Manager` or delegated `TEAM_LEAD` seat for that team, or Admin) execution progress per resulting work item (`id`, `company_id`, `work_item_id` unique, `last_decision_id` nullable, `progress_state`: `Not_Started` / `In_Progress` / `Blocked` / `Completed`, `progress_percent`, `note`, `updated_by_employee_id`, `updated_at`), decoupled from `decisions.status` and `work_items.status` | Backend + DB | migrated |
+| `audit_logs` | Chronological company audit trail (`id`, `company_id`, `actor_user_id`, `action`, `target_type`, `target_id`, `summary`, `created_at`) | Backend + DB | migrated (additive) |
 | `impact_notifications` | Materialized per-decision, per-recipient notifications enforcing R1/R3/R4/R5 (`company_id`, `decision_id`, `recipient_employee_id`, `action_state`, `safe_context_summary`) | Role C / Role A | scaffolded (M1) |
 | `impact_notification_items` | Join table linking each notification to specific `Open` affected `work_items` owned by that recipient (R3) | Role C / Role A | scaffolded (M1) |
 
@@ -72,7 +73,7 @@ Database choice: PostgreSQL + Prisma ORM (decided 2026-11-28). Schema cleanly se
   - `DecisionStatus`: `Draft`, `Approved`
   - `OnboardingStatus`: `Pending`, `Approved`, `Rejected`
   - `NotificationActionState`: `Active`, `Withdrawn_Review`
-  - `RoleSeatType`: `HR`, `TEAM_LEAD`
+  - `RoleSeatType`: `HR`, `TEAM_LEAD`, `ROLE_MEMBER`
   - `ExecutionProgressState`: `Not_Started`, `In_Progress`, `Blocked`, `Completed`
 
 ## Data validation
